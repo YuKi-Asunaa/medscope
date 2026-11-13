@@ -295,10 +295,21 @@ function drawView(view) {
   fillSlice(view);
   ctx.drawImage(sliceCanvas, ox, oy, size, size);
 
-  // 边框
-  ctx.strokeStyle = 'rgba(120,150,175,.16)';
+  // 影像边框：极细外框 + 四角 PACS 角标
+  ctx.strokeStyle = 'rgba(120,150,175,.10)';
   ctx.lineWidth = 1;
   ctx.strokeRect(ox - 0.5, oy - 0.5, size + 1, size + 1);
+
+  const bl = Math.max(10, size * 0.052);
+  ctx.strokeStyle = 'rgba(150,182,206,.42)';
+  ctx.lineWidth = 1.2;
+  for (const c of [[ox, oy, 1, 1], [ox + size, oy, -1, 1], [ox, oy + size, 1, -1], [ox + size, oy + size, -1, -1]]) {
+    ctx.beginPath();
+    ctx.moveTo(c[0] + c[2] * bl, c[1]);
+    ctx.lineTo(c[0], c[1]);
+    ctx.lineTo(c[0], c[1] + c[3] * bl);
+    ctx.stroke();
+  }
 
   const px = (v) => ox + (v / (N - 1)) * size;
   const py = (v) => oy + (v / (N - 1)) * size;
@@ -595,7 +606,12 @@ function render3D(quality) {
   const w = box.clientWidth, h = box.clientHeight;
   if (!w || !h) return;
   const { ctx } = fitCanvas(cv, w, h);
-  ctx.fillStyle = '#000';
+  // 暗角背景，让三维模型有空间感
+  const vg = ctx.createRadialGradient(w / 2, h * 0.46, Math.min(w, h) * 0.05, w / 2, h * 0.46, Math.max(w, h) * 0.72);
+  vg.addColorStop(0, '#0c161d');
+  vg.addColorStop(0.55, '#060b0f');
+  vg.addColorStop(1, '#000000');
+  ctx.fillStyle = vg;
   ctx.fillRect(0, 0, w, h);
   const size = Math.min(w, h) - 20;
   ctx.imageSmoothingEnabled = true;
@@ -1070,6 +1086,28 @@ function bindControls() {
   $('#btnNext').addEventListener('click', () => {
     state.cross.z = clamp(state.cross.z + 1, 0, N - 1);
     syncSliceUI(); updateAll();
+  });
+
+  // 键盘快捷键：↑↓ 翻层 / 空格 播放 / R 重置 / 1-3 渲染模式
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && t.tagName && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.cross.z = clamp(state.cross.z + (e.key === 'ArrowUp' ? -1 : 1), 0, N - 1);
+      syncSliceUI();
+      updateAll();
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      $('#btnCine').click();
+    } else if (e.key === 'r' || e.key === 'R') {
+      $('#btnReset').click();
+    } else if (e.key === '1' || e.key === '2' || e.key === '3') {
+      const mode = ['surface', 'dvr', 'mip'][Number(e.key) - 1];
+      const btn = document.querySelector(`[data-render="${mode}"]`);
+      if (btn) btn.click();
+    }
   });
 
   let rt = null;
