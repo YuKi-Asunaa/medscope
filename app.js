@@ -372,6 +372,26 @@ function drawView(view) {
     ctx.restore();
   }
 
+  // 切片位置条（视口右侧留白，参考 OHIF 的 viewport scrollbar）
+  const barX = ox + size + 7;
+  const barTop = oy + 6, barH = size - 12;
+  if (barX + 3 < w - 2) {
+    ctx.fillStyle = 'rgba(120,150,175,.22)';
+    ctx.fillRect(barX, barTop, 3, barH);
+    const frac = state.cross.z / (N - 1);
+    const thumbH = Math.max(22, barH * 0.1);
+    const thumbY = barTop + frac * (barH - thumbH);
+    ctx.fillStyle = 'rgba(34,211,238,.8)';
+    ctx.fillRect(barX - 0.5, thumbY, 4, thumbH);
+  }
+
+  // 窗宽窗位叠加（右下角）
+  ctx.fillStyle = 'rgba(140,170,195,.62)';
+  ctx.font = '9.5px "Cascadia Mono", Consolas, monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`WW ${state.ww} / WL ${state.wl}`, ox + size - 8, oy + size - 6);
+  ctx.textAlign = 'left';
+
   // 视图信息
   if (view === 'axial') $('#posAxial').textContent = `z = ${state.cross.z + 1}`;
   if (view === 'coronal') $('#posCoronal').textContent = `y = ${state.cross.y + 1}`;
