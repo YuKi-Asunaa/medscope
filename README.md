@@ -3,6 +3,8 @@
 纯前端的医学影像可视化与影像组学演示：**MPR 三视图、窗宽窗位、三维重建、ROI 一阶特征、AI 辅助阅片**。
 零依赖、无构建，数据全部在浏览器内实时计算。
 
+**在线演示**：<https://yuki-asunaa.github.io/medscope/>
+
 <p align="center">
   <img src="assets/medscope-workstation.png" width="90%" alt="MedScope 工作站" />
 </p>
