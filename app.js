@@ -668,18 +668,108 @@ function render3D(quality) {
 }
 
 /* ---------------- ROI 影像组学 ---------------- */
+/**
+ * 灰度共生矩阵纹理特征（2D，距离 1，四方向平均）
+ * vals / mask 均为 N×N；灰度按 [lo, hi] 均匀量化为 L 级
+ */
+function glcmTexture(vals, mask, lo, hi, L) {
+  const range = (hi - lo) || 1;
+  const lv = L || 32;
+  const q = (v) => {
+    const k = Math.floor(((v - lo) / range) * lv);
+    return k < 0 ? 0 : k >= lv ? lv - 1 : k;
+  };
+  const dirs = [[1, 0], [1, 1], [0, 1], [-1, 1]];
+  const acc = { contrast: 0, homogeneity: 0, energy: 0, correlation: 0, entropy: 0 };
+  let used = 0;
+
+  for (const d of dirs) {
+    const P = new Float64Array(lv * lv);
+    let cnt = 0;
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        if (!mask[y * N + x]) continue;
+        const nx = x + d[0], ny = y + d[1];
+        if (nx < 0 || nx >= N || ny < 0 || ny >= N) continue;
+        if (!mask[ny * N + nx]) continue;
+        const i = q(vals[y * N + x]);
+        const j = q(vals[ny * N + nx]);
+        P[i * lv + j] += 1;
+        P[j * lv + i] += 1;          // 对称化
+        cnt += 2;
+      }
+    }
+    if (!cnt) continue;
+    for (let k = 0; k < P.length; k++) P[k] /= cnt;
+
+    const px = new Float64Array(lv), py = new Float64Array(lv);
+    for (let i = 0; i < lv; i++) {
+      for (let j = 0; j < lv; j++) {
+        px[i] += P[i * lv + j];
+        py[j] += P[i * lv + j];
+      }
+    }
+    let mux = 0, muy = 0;
+    for (let i = 0; i < lv; i++) { mux += i * px[i]; muy += i * py[i]; }
+    let vx = 0, vy = 0;
+    for (let i = 0; i < lv; i++) {
+      vx += (i - mux) * (i - mux) * px[i];
+      vy += (i - muy) * (i - muy) * py[i];
+    }
+    const sx = Math.sqrt(vx), sy = Math.sqrt(vy);
+
+    let contrast = 0, homogeneity = 0, asm = 0, corr = 0, ent = 0;
+    for (let i = 0; i < lv; i++) {
+      for (let j = 0; j < lv; j++) {
+        const p = P[i * lv + j];
+        if (p <= 0) continue;
+        const diff = i - j;
+        contrast += diff * diff * p;
+        homogeneity += p / (1 + (diff < 0 ? -diff : diff));
+        asm += p * p;
+        corr += (i - mux) * (j - muy) * p;
+        ent -= p * Math.log2(p);
+      }
+    }
+    if (sx > 0 && sy > 0) corr /= sx * sy; else corr = 0;
+
+    acc.contrast += contrast;
+    acc.homogeneity += homogeneity;
+    acc.energy += Math.sqrt(asm);
+    acc.correlation += corr;
+    acc.entropy += ent;
+    used++;
+  }
+  if (!used) return null;
+  return {
+    contrast: acc.contrast / used,
+    homogeneity: acc.homogeneity / used,
+    energy: acc.energy / used,
+    correlation: acc.correlation / used,
+    entropy: acc.entropy / used,
+  };
+}
+
 function roiStats() {
   const { cx, cy, r } = state.roi || {};
   if (cx == null) return null;
-  const z = state.cross.z;
+  const cz = state.cross.z;
   const vals = [];
   const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(N - 1, Math.ceil(cx + r));
   const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(N - 1, Math.ceil(cy + r));
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const dx = x - cx, dy = y - cy;
-      if (dx * dx + dy * dy > r * r) continue;
-      vals.push(huAt((z * N + y) * N + x));
+  const z0 = Math.max(0, Math.floor(cz - r)), z1 = Math.min(N - 1, Math.ceil(cz + r));
+  const r2 = r * r;
+
+  // 3D 球体 VOI
+  for (let z = z0; z <= z1; z++) {
+    const dz = z - cz;
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        if (dx * dx + dy * dy + dz * dz > r2) continue;
+        vals.push(huAt((z * N + y) * N + x));
+      }
     }
   }
   if (vals.length < 4) return null;
@@ -710,13 +800,28 @@ function roiStats() {
   let entropy = 0;
   for (let i = 0; i < bins; i++) {
     const p = hist[i] / n;
-    if (p > 0) entropy -= p * Math.log2(p);
+    if (p > 0) entropy -= Math.log2(p) * p;
   }
+
+  // 纹理：取球心所在层面、球截面范围内做 2D GLCM
+  const mask = new Uint8Array(N * N);
+  const plane = new Float32Array(N * N);
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - cy;
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - cx;
+      if (dx * dx + dy * dy > r2) continue;
+      mask[y * N + x] = 1;
+      plane[y * N + x] = huAt((cz * N + y) * N + x);
+    }
+  }
+  const texture = glcmTexture(plane, mask, lo, hi, 32);
 
   return {
     n, mean, std, min: sorted[0], max: sorted[n - 1], median, p10, p90,
     skew, kurt, entropy, lo, hi, hist, bins,
-    area: (n * 1.0).toFixed(0),
+    volume: n,           // 体素 1 mm³
+    texture,
   };
 }
 
@@ -757,16 +862,25 @@ function renderRoi() {
   ctx.fillText(`${st.hi.toFixed(0)} HU`, w - pad, 9);
 
   const rows = [
-    ['面积', `${st.n} mm²`],
+    ['体积 Volume', `${st.volume} mm³`],
     ['均值 Mean', `${st.mean.toFixed(1)} HU`],
     ['标准差 Std', `${st.std.toFixed(1)} HU`],
     ['中位数', `${st.median.toFixed(1)} HU`],
     ['P10 / P90', `${st.p10.toFixed(0)} / ${st.p90.toFixed(0)}`],
     ['偏度 Skew', st.skew.toFixed(3)],
     ['峰度 Kurt', st.kurt.toFixed(3)],
-    ['均匀性 Entropy', st.entropy.toFixed(3)],
+    ['灰度熵', st.entropy.toFixed(3)],
     ['最小值 / 最大值', `${st.min.toFixed(0)} / ${st.max.toFixed(0)}`],
   ];
+  if (st.texture) {
+    rows.push(
+      ['纹理对比度', st.texture.contrast.toFixed(3)],
+      ['纹理均匀性', st.texture.homogeneity.toFixed(3)],
+      ['纹理能量', st.texture.energy.toFixed(3)],
+      ['纹理相关性', st.texture.correlation.toFixed(3)],
+      ['纹理熵', st.texture.entropy.toFixed(3)],
+    );
+  }
   $('#featList').innerHTML = rows
     .map(([k, v]) => `<div class="feat"><span>${k}</span><b>${v}</b></div>`)
     .join('');
@@ -1245,8 +1359,11 @@ function aiContext() {
     L.push('当前层面脑实质体素过少，统计从略。');
   }
   if (st) {
-    L.push(`ROI：中心 (${state.roi.cx.toFixed(0)}, ${state.roi.cy.toFixed(0)})，半径 ${state.roi.r.toFixed(1)} mm，面积 ${st.n} mm²。`);
-    L.push(`ROI 一阶特征：均值 ${st.mean.toFixed(1)} HU，标准差 ${st.std.toFixed(1)} HU，中位数 ${st.median.toFixed(1)} HU，P10–P90 ${st.p10.toFixed(0)}–${st.p90.toFixed(0)} HU，偏度 ${st.skew.toFixed(2)}，峰度 ${st.kurt.toFixed(2)}，熵 ${st.entropy.toFixed(2)}。`);
+    L.push(`ROI：球形 VOI，中心 (${state.roi.cx.toFixed(0)}, ${state.roi.cy.toFixed(0)})，半径 ${state.roi.r.toFixed(1)} mm，体积 ${st.volume} mm³。`);
+    L.push(`ROI 一阶特征：均值 ${st.mean.toFixed(1)} HU，标准差 ${st.std.toFixed(1)} HU，中位数 ${st.median.toFixed(1)} HU，P10–P90 ${st.p10.toFixed(0)}–${st.p90.toFixed(0)} HU，偏度 ${st.skew.toFixed(2)}，峰度 ${st.kurt.toFixed(2)}，灰度熵 ${st.entropy.toFixed(2)}。`);
+    if (st.texture) {
+      L.push(`ROI 纹理特征（GLCM，距离 1，四方向平均）：对比度 ${st.texture.contrast.toFixed(2)}，均匀性 ${st.texture.homogeneity.toFixed(3)}，能量 ${st.texture.energy.toFixed(3)}，相关性 ${st.texture.correlation.toFixed(2)}，纹理熵 ${st.texture.entropy.toFixed(2)}。`);
+    }
   } else {
     L.push('ROI：未放置。');
   }
@@ -1300,9 +1417,12 @@ function offlineReport(kind) {
   if (st) {
     lines.push('');
     lines.push('【ROI 特征】');
-    lines.push(`中心 (${state.roi.cx.toFixed(0)}, ${state.roi.cy.toFixed(0)})，面积 ${st.n} mm²`);
+    lines.push(`中心 (${state.roi.cx.toFixed(0)}, ${state.roi.cy.toFixed(0)})，球形 VOI 体积 ${st.volume} mm³`);
     lines.push(`均值 ${st.mean.toFixed(1)} HU，标准差 ${st.std.toFixed(1)} HU，中位数 ${st.median.toFixed(1)} HU`);
-    lines.push(`P10–P90 ${st.p10.toFixed(0)}–${st.p90.toFixed(0)} HU，偏度 ${st.skew.toFixed(2)}，峰度 ${st.kurt.toFixed(2)}，熵 ${st.entropy.toFixed(2)}`);
+    lines.push(`P10–P90 ${st.p10.toFixed(0)}–${st.p90.toFixed(0)} HU，偏度 ${st.skew.toFixed(2)}，峰度 ${st.kurt.toFixed(2)}，灰度熵 ${st.entropy.toFixed(2)}`);
+    if (st.texture) {
+      lines.push(`纹理（GLCM）：对比度 ${st.texture.contrast.toFixed(2)}、均匀性 ${st.texture.homogeneity.toFixed(3)}、能量 ${st.texture.energy.toFixed(3)}、相关性 ${st.texture.correlation.toFixed(2)}、纹理熵 ${st.texture.entropy.toFixed(2)}`);
+    }
     lines.push('');
     lines.push('【判读】');
     const delta = st.mean - sl.mean;
